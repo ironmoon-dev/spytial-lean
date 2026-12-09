@@ -87,7 +87,7 @@ def elabInspectionDeclaration : CommandElab := fun stx => do
     let points := (inspectionJournal.getState (← getEnv)).map (·.points) |>.getD #[]
     let points := points.qsort fun a b => a.1.getPos?.getD 0 < b.1.getPos?.getD 0
     if points.isEmpty then return
-    liftCoreM <| savePanelWidgetInfo SpytialWidget.javascriptHash (return Json.mkObj [
+    liftCoreM <| saveWidget (Json.mkObj [
       ("explorer", Json.mkObj [
         ("name", toJson (expandDeclIdCore decl[1]).1.toString),
         ("points", toJson (points.map (·.2)))])]) decl[1]

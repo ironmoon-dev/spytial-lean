@@ -219,7 +219,7 @@ syntax (name := spytialCmd) "#spytial " term (" observing " "[" term,* "]")?
 meta def elabSpytialCmd : CommandElab := fun stx => do
   let props ← liftTermElabM do
     spytialPayloadProps stx[1] (optionalOps stx[3]) {} (optionalTerms stx[2])
-  liftCoreM <| savePanelWidgetInfo SpytialWidget.javascriptHash (return props) stx
+  liftCoreM <| saveWidget props stx
 
 /-- `spytial_spec <Type> [<ops>]` attaches the spec used by default for that type:
     ```
@@ -344,11 +344,11 @@ syntax (name := spytialProofCmd) "#spytial.proof " term (" with " "[" spytial_op
 meta def elabSpytialProofCmd : CommandElab := fun
   | stx@`(#spytial.proof $t:term) => do
     let props ← liftTermElabM <| spytialPayloadProps t none { filterProofs := false }
-    liftCoreM <| savePanelWidgetInfo SpytialWidget.javascriptHash (return props) stx
+    liftCoreM <| saveWidget props stx
   | stx@`(#spytial.proof $t:term with [$ops,*]) => do
     let props ← liftTermElabM <|
       spytialPayloadProps t (some ops.getElems) { filterProofs := false }
-    liftCoreM <| savePanelWidgetInfo SpytialWidget.javascriptHash (return props) stx
+    liftCoreM <| saveWidget props stx
   | stx => throwError "Unexpected syntax {stx}."
 
 /-- `#spytial.proof.datum <term>` prints the proof-mode data instance as JSON. -/
@@ -532,7 +532,7 @@ private meta def saveInspectionPoint (invocation : Syntax) (payload : Inspection
     ("title", toJson caption?), ("line", toJson line),
     ("scope", toJson scope), ("branch", toJson (if branch.isAnonymous then "" else branch.toString))])
   recordInspection invocation props
-  savePanelWidgetInfo SpytialWidget.javascriptHash (return props) invocation
+  saveWidget props invocation
 
 syntax spytialSite := "spytial " term (" observing " "[" term,* "]")?
   spytialEvidenceClause* (" with " "[" spytial_op,*,? "]")? (" titled " str)?
@@ -647,7 +647,7 @@ meta def elabSpytialProofTactic : Tactic := fun stx => do
   -- a quotation pattern would lex `spytial.proof` as one dotted ident and never match
   let props ← withMainContext do
     spytialPayloadProps stx[1] (optionalOps stx[2]) { filterProofs := false }
-  savePanelWidgetInfo SpytialWidget.javascriptHash (return props) stx
+  saveWidget props stx
 
 end
 

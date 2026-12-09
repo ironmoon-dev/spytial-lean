@@ -1,6 +1,7 @@
 import Lean.Data.Lsp.Ipc
 import Lean.Data.Lsp.InitShutdown
 import Lean.Data.Lsp.Utf16
+import Lean.Data.Lsp.Extra
 
 open Lean Lsp
 
@@ -23,6 +24,14 @@ spytial_spec BDD [
 example : True ∧ True := by
   constructor <;> spytial_spec BDD [atomStyle BDD (fillStyle "#321")]
   all_goals trivial
+local macro "drawThree" : command => `(#spytial (3 : Nat))
+drawThree
+local macro "draw " t:term : tactic => `(tactic| spytial $t)
+example (n : Nat) (h : n = 3) : True := by
+  draw n
+  trivial
+local macro "exploreThree" : command => `(theorem three : True := by spytial (3 : Nat); trivial)
+exploreThree
 "##
 
 private def ask (id : Nat) (method : String) (params : α) [ToJson α]
@@ -91,13 +100,32 @@ def main : IO Unit := do
       ("\"#0F08\"", [0, 255, 0, 136]), ("\"#10203040\"", [16, 32, 48, 64]),
       ("\"#FFFFFF\"", [255, 255, 255, 255]), ("\"#321\"", [51, 34, 17, 255])]
     unless actual == expected do throw <| IO.userError s!"unexpected swatches: {repr actual}"
+    -- Each inspection a macro wrote, and the explorer of a theorem it wrote, shows one widget
+    -- spanning the macro's call.
+    let rpc ← ask 5 "$/lean/rpc/connect" ({ uri } : RpcConnectParams) RpcConnected
+    let lines := source.splitOn "\n"
+    for (id, call, column, explorers) in [(6, "drawThree", 0, #[false]),
+        (7, "  draw n", 2, #[false]), (8, "exploreThree", 0, #[false, true])] do
+      let some line := lines.findIdx? (· == call) | throw <| IO.userError s!"no line {call}"
+      let position : Lsp.Position := ⟨line, call.length - 1⟩
+      let response ← ask id "$/lean/rpc/call"
+        ({ textDocument := doc, position, sessionId := rpc.sessionId,
+           method := `Lean.Widget.getWidgets, params := toJson position } : RpcCallParams) Json
+      let widgets := (response.getObjValD "widgets").getArr?.toOption.getD #[] |>.filterMap fun w =>
+        if (w.getObjValAs? String "id").toOption != some "SpytialLean.SpytialWidget" then none
+        else some (((w.getObjValD "props").getObjVal? "explorer").isOk,
+          (w.getObjValAs? Lsp.Range "range").toOption)
+      let range : Lsp.Range := ⟨⟨line, column⟩, ⟨line, call.length⟩⟩
+      unless widgets.qsort (fun a b => !a.1 && b.1) == explorers.map (·, some range) do
+        throw <| IO.userError s!"unexpected Spytial widgets at the macro call on line {line}: \
+          {response.compress}"
     let edited := source.replace "#ffe082" "red"
     Ipc.writeNotification ⟨"textDocument/didChange",
       { textDocument := { uri, version? := some 2 },
         contentChanges := #[.fullChange edited] : DidChangeTextDocumentParams }⟩
-    sync 5 uri 2
-    let colors ← ask 6 "textDocument/documentColor" ({ textDocument := doc } : DocumentColorParams)
+    sync 9 uri 2
+    let colors ← ask 10 "textDocument/documentColor" ({ textDocument := doc } : DocumentColorParams)
       (Array ColorInformation)
     unless colors.size == 5 && colors.all (·.range.start.line != 6) do
       throw <| IO.userError "stale swatch after edit"
-    Ipc.shutdown 7
+    Ipc.shutdown 11
