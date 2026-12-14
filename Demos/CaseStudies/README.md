@@ -39,7 +39,7 @@ Each patch is one commit on `1eaeb14`, on a branch of this fork, with a test tha
 
 | Patch | Change | Case |
 |---|---|---|
-| identity-key (branch to follow) | key an atom's type with its arguments reduced, not only its head | Lean-HoG: the walk's vertices (`Fin petersen.vertexSize`) and the graph's (`Fin 10`) are separate atoms, 15 for 10 vertices |
+| [identity-key](https://github.com/ironmoon-dev/spytial-lean/commits/patch/identity-key) | key an atom's type up to definitional equality, not by its spelling after `whnf` | Lean-HoG: the walk's vertices (`Fin petersen.vertexSize`) and the graph's (`Fin 10`) are separate atoms, 15 for 10 vertices |
 | [proof-blind keys](https://github.com/ironmoon-dev/spytial-lean/commits/patch/proof-blind-keys) | key open terms with their proof arguments erased | Diamond: inspecting `diamond_confluent` with `fyi [ih, hstrip]` draws one `Classical.choose` witness as two boxes, whose terms differ only in a proof argument |
 | [macro-widget](https://github.com/ironmoon-dev/spytial-lean/commits/patch/macro-widget) | show the widget of an inspection that a macro expands to | Diamond: `Demos/Confluence.lean`'s drawing macro shows no widget |
 
