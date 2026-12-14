@@ -49,4 +49,4 @@ In the Lean-HoG case, Spytial draws a `Fin` vertex as `mk` with `val: 3`. Labell
 
 ## Inferred-edge labels
 
-In the Lean-HoG case, inferred edges keep their labels. The renderer draws every inferred edge's label whatever `showLabel` says (spytial-core #298). A directive named `""` draws no label, but the directive lookup matches names as substrings (`layoutinstance.ts:3268`), so `""` listed first restyles every other inferred edge too.
+No directive hides an inferred edge's label: the renderer draws it whatever `showLabel` says (spytial-core #298). The Lean-HoG file names its edges `" "`, which draws an empty label. The directive lookup matches names as substrings (`layoutinstance.ts:3268`), so a spec can hold only one blank name, and `""` listed first restyles every other inferred edge.
