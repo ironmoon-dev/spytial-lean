@@ -1,46 +1,18 @@
 import SpytialLean
 
 /-!
-# Certifying a Hasse diagram complete: Mario's frontier sweep on the cube
+# Hasse diagram completeness: Mario Carneiro's frontier sweep on the cube
 
 Source: #Equational, "proving a hasse diagrams to be complete" (Carneiro and Breitner,
 2024-10-19), https://leanprover-community.github.io/archive/stream/458659-Equational/topic/proving.20a.20hasse.20diagrams.20to.20be.20complete.html.
-The thread has no Lean; everything below is my encoding of Mario's 00:22 message.
+The thread has no Lean. This file encodes Mario's 00:22 message.
 
-The diagram is the cube: law `i` implies law `j` iff the bits of `i` are a subset of the
-bits of `j`, so `l0` (strongest) is at the bottom and `l7` (weakest) at the top. Mario's
-sweep moves an upper antichain `U` and a lower antichain `L` up the diagram. When a law `a`
-leaves `L`, he asserts one base fact against each `b ∈ U`: `b > a` if `a` implies `b`, else
-`a !> b`. The claim is that the asserted facts, closed under transitivity, decide every
-pair of laws.
-
-Lean settles the claim for the cube (the `decide` examples): the rule reproduces Mario's
-facts in his order, they are complete, and the run through the state he calls invalid
-misses `1 !> 6`. His notation is mixed: `a > b` means `b` implies `a`, but `a !> b` means `a`
-does not imply `b`. Read as the negation of `>`, his facts are not complete.
-
-What works:
-- One spec draws every row: laws are atoms, the layering is a Lean predicate
-  (`Law.covers`), `U` and `L` are relational selectors on the root, and asserted facts become
-  edges by joining a `Fact`'s two fields (`~lo.hi`, `~src.dst`).
-- `invalidRow7` has no red edge, and its view carries "2 spec warnings": no `nonImp` fact
-  exists yet, so `src` and `dst` match nothing. The missing `1 !> 6` is visible twice.
-
-What doesn't:
-- Non-implications exist in the picture only because they are data here (`Fact.nonImp`).
-  As hypotheses they draw nothing by default: a negated proposition produces no tuple
-  (`SpytialLean/InContext.lean:23-39`). In `nonImp_propagates`, `hxy : ¬ imp x y` is listed
-  under Local context and absent from the first view; the third view draws it with a Lean
-  predicate over the negation, which the context proves. In the cube, 37 of the 64 ordered
-  pairs of laws are non-implications.
-- Inside a proof by contradiction the context is inconsistent by design. With `fyi [trans]`
-  Aesop derives `imp x y`, and Spytial shows the conflict instead of a diagram. Without
-  `fyi`, local `∀` hypotheses are never applied (`SpytialLean/Context.lean:130-140`).
-- Theorem mode adds nothing for the cube itself: the data are closed and finite, so
-  command mode draws them. It would matter for a proof of the sweep over arbitrary diagrams,
-  where the facts are mostly negative (above).
-- The spec checker does not look inside `List`'s type parameter, so `lo`, `hi`, `src` and
-  `dst` warn as unknown names at the `inferredEdge` lines. They resolve at render.
+- `#spytial marioRow8`: row 8 of Mario's trace, where `1 !> 6` is asserted.
+- `#spytial invalidRow7`: the state Mario calls invalid, where `1 !> 6` is never asserted.
+- `#spytial marioDone`: the end of the sweep, with every asserted fact.
+- `nonImp_propagates`, first view: the hypotheses of the propagation rule.
+- Second view: the same, with `trans` as a forward rule.
+- Third view: the negated hypothesis `hxy`, through a Lean predicate.
 -/
 
 namespace HasseSweepCase
@@ -60,7 +32,6 @@ def Law.bits : Law → Nat
 def Law.rank : Law → Nat
   | l0 => 0 | l1 | l2 | l4 => 1 | l3 | l5 | l6 => 2 | l7 => 3
 
-/-- Ground truth: `a` implies `b`. -/
 def Law.implies (a b : Law) : Bool := a.bits &&& b.bits == a.bits
 
 /-- `hi` sits directly above `lo` in the Hasse diagram. -/
@@ -145,20 +116,14 @@ example : complete (finalFacts marioTrace) = true := by decide
 example : complete (finalFacts invalidTrace) = false := by decide
 example : (finalFacts invalidTrace).contains (.nonImp l1 l6) = false := by decide
 
-/-- Mario writes `1 !> 6` beside `3 > 1`. Read `!>` as the negation of `>`, `1 !> 6` would
-say `l6` does not imply `l1`, and the same facts are not complete. Only the reading
-"`src` does not imply `dst`" makes his trace complete. -/
+/-- Mario's `!>` read as the negation of his `>`. -/
 def Fact.negationReading : Fact → Fact
   | .nonImp a b => .nonImp b a
   | f => f
 
 example : complete ((finalFacts marioTrace).map Fact.negationReading) = false := by decide
 
-/-! ## Drawing a frontier
-
-Each law is one atom. Grey edges are the Hasse diagram, laid out bottom to top. `U` is
-filled, `L` has a thick border. Green edges are asserted implications, red dashed edges
-asserted non-implications. -/
+/-! ## Drawing a frontier -/
 
 spytial_spec Frontier [
   hideAtom Frontier + List + Fact,
@@ -185,8 +150,7 @@ def marioDone : Frontier := (sweep marioTrace).getLast!
 
 /-! ## Theorem mode: the propagation rule over an abstract order
 
-`derivesNonImp` above is this lemma, run on the cube. Here the order is arbitrary, so the
-only data are the hypotheses. -/
+`derivesNonImp` is this lemma, run on the cube. -/
 
 theorem nonImp_propagates {L : Type} (imp : L → L → Prop)
     (trans : ∀ {a b c}, imp a b → imp b c → imp a c)

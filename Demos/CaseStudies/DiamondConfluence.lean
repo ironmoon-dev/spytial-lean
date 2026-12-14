@@ -1,12 +1,18 @@
 import Demos.Confluence
 
 /-!
-# Diamond implies confluence: the induction that gets stuck
+# Diamond property implies confluence
 
-DonaldKellett's Rocq proof from https://discourse.rocq-prover.org/t/diamond-property-implies-confluence/620,
-stopped where the post is stuck. Vertices keep the post's names; hypotheses are renamed,
-`h` for a single `step` and `p` for a path (`Steps`).
+Source: DonaldKellett's Rocq proof,
+https://discourse.rocq-prover.org/t/diamond-property-implies-confluence/620.
+Vertices keep the post's names. Hypotheses are `h` for a `step` and `p` for a path (`Steps`).
+- First view: the context where the post is stuck, with no spec.
+- Second and third views: steps solid and paths dashed, then steps downward and paths rightward
+  through a Lean predicate.
+- Fourth and fifth views: `fyi [ih]`, before and after `ih` is applied to the path from `y` to `x0`.
+- Sixth view: the fork at `y0`, closed by `diamond_confluent`.
 -/
+
 
 namespace ConfluenceDemo.Steps
 
