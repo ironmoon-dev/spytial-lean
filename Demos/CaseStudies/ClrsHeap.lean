@@ -4,12 +4,18 @@ import SpytialLean
 # CLRS-Lean: a list-backed max-heap and its implicit tree
 
 Source: https://github.com/TankTechnology/CLRS-Lean at 9352a92, chapter 6.
-- `fig62a`–`fig62c`: three steps of `MAX-HEAPIFY` on CLRS figure 6.2, the tree computed from
-  the whole heap by index arithmetic (`Spytial.Sel`).
+- `fig62a`–`fig62c`: three steps of `MAX-HEAPIFY` on CLRS figure 6.2. The attached spec draws
+  the tree by index arithmetic in core's relational selectors and fills the focus slot.
+  `Heap.violations` outlines a slot whose key is below a child's: index 1 in `fig62a`, index 3
+  in `fig62b`, none in `fig62c`.
 - `fig62.cells`: the same list without the spec.
-- First mid-proof example: a symbolic array. The attached spec fails here, since a `Spytial.Sel`
-  needs the whole value.
-- Second mid-proof example: the tree with symbolic keys, through Lean predicates.
+- Mid-proof, on a symbolic array: the attached spec draws the same tree. `Heap.violations`
+  reads keys with `@num:`, which raises `Cannot convert label "y" to number` on a symbolic key,
+  so this inspection reads the violation off the context's `lt` facts instead.
+
+The spec is relational rather than `Spytial.Sel` so that it also draws mid-proof: a
+`Spytial.Sel` runs on the whole value, which a proof context does not determine
+(`LeanSelector.lean:196-199`; sidprasad/spytial-lean#60).
 -/
 
 
@@ -66,100 +72,61 @@ example : fig62.step.step.step.cells = [16, 14, 10, 8, 7, 9, 3, 2, 4, 1] := by d
 /-! ## Drawing the implicit tree
 
 A slot is the suffix of `cells` starting at its index: suffixes have distinct lengths, so
-each slot is its own atom even when two keys are equal. -/
-
-def Heap.slot (h : Heap) (i : Nat) : Option (List Nat) :=
-  if i < h.cells.length then some (h.cells.drop i) else none
-
-def Heap.childEdges (child : Nat → Nat) : Spytial.Sel Heap (List Nat × List Nat) :=
-  ⟨fun h => (List.range h.heapSize).filterMap fun i =>
-    if child i < h.heapSize then do return (← h.slot i, ← h.slot (child i)) else none⟩
-
-/-- Consecutive slots on the same level of the tree. -/
-def Heap.levelPairs : Spytial.Sel Heap (List Nat × List Nat) :=
-  ⟨fun h => (List.range h.heapSize).filterMap fun i =>
-    if i + 1 < h.heapSize && (i + 1).log2 == (i + 2).log2 then do
-      return (← h.slot i, ← h.slot (i + 1))
-    else none⟩
-
-def Heap.focusSlot : Spytial.Sel Heap (List Nat) := ⟨fun h => (h.slot h.focus).toList⟩
-
-/-- Slots whose key is below one of their in-heap children's. -/
-def Heap.violations : Spytial.Sel Heap (List Nat) :=
-  ⟨fun h => (List.range h.heapSize).filterMap fun i =>
-    let below c := decide (c < h.heapSize) && decide (valAt h.cells i < valAt h.cells c)
-    if [left i, right i].any below then h.slot i else none⟩
+each slot is its own atom even when two keys are equal. A slot's index is the number of cells
+before it, `#(c.^~tail)`, and `left i = 2 * i + 1` becomes `j = add[multiply[i, 2], 1]` over
+those counts, as in spytial-clrs's `src/heaps.ipynb`. A slot's level is its number of
+ancestors. -/
 
 spytial_spec Heap [
   hideAtom Heap + Nat + {c : List | @:c = nil},
   attribute head,
   edgeStyle tail (lineStyle "#cbd5e1" dotted) noLabels,
-  inferredEdge l lean (Heap.childEdges left) (lineStyle "#334155" solid),
-  inferredEdge r lean (Heap.childEdges right) (lineStyle "#334155" solid),
-  orientation lean (Heap.childEdges left) left below,
-  orientation lean (Heap.childEdges right) right below,
-  align lean (Heap.levelPairs) horizontal,
-  orientation lean (Heap.levelPairs) right,
-  atomStyle lean (Heap.focusSlot) (fillStyle "#fde68a"),
-  atomStyle lean (Heap.violations) (borderStyle "#dc2626" 3)
+  inferredEdge l {p, c : List | let i = #(p.^~tail), j = #(c.^~tail) |
+    j = add[multiply[i, 2], 1] and j < @num:(inspectedRoot.heapSize)} (lineStyle "#334155" solid),
+  inferredEdge r {p, c : List | let i = #(p.^~tail), j = #(c.^~tail) |
+    j = add[multiply[i, 2], 2] and j < @num:(inspectedRoot.heapSize)} (lineStyle "#334155" solid),
+  orientation {p, c : List | let i = #(p.^~tail), j = #(c.^~tail) |
+    j = add[multiply[i, 2], 1] and j < @num:(inspectedRoot.heapSize)} left below,
+  orientation {p, c : List | let i = #(p.^~tail), j = #(c.^~tail) |
+    j = add[multiply[i, 2], 2] and j < @num:(inspectedRoot.heapSize)} right below,
+  orientation {x, y : List | let n = @num:(inspectedRoot.heapSize),
+      kid = {p, c : List | let i = #(p.^~tail), j = #(c.^~tail) |
+        j < n and (j = add[multiply[i, 2], 1] or j = add[multiply[i, 2], 2])} |
+    x->y in tail and #(y.^~tail) < n and #(x.^~kid) = #(y.^~kid)} directlyRight,
+  atomStyle {c : List | #(c.^~tail) = @num:(inspectedRoot.focus)} (fillStyle "#fde68a")
+]
+
+spytial_ops Heap.violations : Heap [
+  atomStyle {p : List | some c : List | let i = #(p.^~tail), j = #(c.^~tail) |
+    j < @num:(inspectedRoot.heapSize) and
+    (j = add[multiply[i, 2], 1] or j = add[multiply[i, 2], 2]) and @num:(c.head) > @num:(p.head)}
+    (borderStyle "#dc2626" 3)
 ]
 
 def fig62a : Heap := fig62
 def fig62b : Heap := fig62.step
 def fig62c : Heap := fig62.step.step
 
-#spytial fig62a
-#spytial fig62b
-#spytial fig62c
+#spytial fig62a with [.., ..Heap.violations]
+#spytial fig62b with [.., ..Heap.violations]
+#spytial fig62c with [.., ..Heap.violations]
 
 /-! ## The same heap as Lean holds it, without the spec -/
 
 #spytial fig62.cells
 
-/-! ## Mid-proof, on a symbolic array -/
+/-! ## Mid-proof, on a symbolic array
 
-set_option linter.unusedVariables false in
-example (x y z : Nat) (a : List Nat) (ha : a = [x, y, z]) (hyx : y ≤ x) : True := by
-  spytial (Heap.mk a 3 0) with [hideAtom Heap + {c : List | @:c = nil}, attribute head]
-  fail_if_success spytial (Heap.mk a 3 0)
-  trivial
-
-/-! These predicates name slot `i` of `n` cells by its length `n - i`: a call to `left` stays
-unfolded when the predicate is decided, and selects nothing. -/
-
-/-- `d` is child `k` (1 left, 2 right) of `c` among `n` cells. -/
-macro "heapChild% " n:term:max k:term:max : term =>
-  `(fun c d : List Nat =>
-      decide (2 * ($n - c.length) + $k < $n) && d.length + (2 * ($n - c.length) + $k) == $n)
-
-/-- `d` is the right sibling of `c` among `n` cells: a left child's next slot. -/
-macro "heapSibling% " n:term:max : term =>
-  `(fun c d : List Nat => ($n - c.length) % 2 == 1 && d.length + 1 == c.length)
-
-/-- `c`'s key is below one of its children's among `n` cells; child `k` of slot `i` sits
-`i + k` slots further along. -/
-macro "heapViolation% " n:term:max : term =>
-  `(fun c : List Nat =>
-      let below k := decide (2 * ($n - c.length) + k < $n) &&
-        decide (c.headD 0 < (c.drop ($n - c.length + k)).headD 0)
-      below 1 || below 2)
-
-/-! `MAX-HEAPIFY`'s precondition at the root: the left child in order (`hyx`), the right
+`MAX-HEAPIFY`'s precondition at the root: the left child in order (`hyx`), the right
 not (`hxz`). -/
 set_option linter.unusedVariables false in
 example (x y z : Nat) (a : List Nat) (ha : a = [x, y, z]) (hyx : y ≤ x) (hxz : x < z) :
     True := by
-  spytial (Heap.mk a 3 0) with [
-    hideAtom Heap + Nat + {c : List | @:c = nil},
-    attribute head,
-    edgeStyle tail (lineStyle "#cbd5e1" dotted) noLabels,
-    inferredEdge l lean (heapChild% 3 1) (lineStyle "#334155" solid),
-    inferredEdge r lean (heapChild% 3 2) (lineStyle "#334155" solid),
-    orientation lean (heapChild% 3 1) left below,
-    orientation lean (heapChild% 3 2) right below,
-    align lean (heapSibling% 3) horizontal,
-    atomStyle lean (fun c : List Nat => c.length == 3) (fillStyle "#fde68a"),
-    atomStyle lean (heapViolation% 3) (borderStyle "#dc2626" 3)
+  spytial (Heap.mk a 3 0) with [..,
+    atomStyle {p : List | some c : List | let i = #(p.^~tail), j = #(c.^~tail) |
+      j < @num:(inspectedRoot.heapSize) and
+      (j = add[multiply[i, 2], 1] or j = add[multiply[i, 2], 2]) and p.head->c.head in lt}
+      (borderStyle "#dc2626" 3)
   ]
   trivial
 
