@@ -8,10 +8,38 @@ Source: https://github.com/katjabercic/Lean-HoG at 5570915. The definitions belo
 Lean-HoG's, which pins an older toolchain.
 - First view: the Petersen graph as Lean holds it, with no spec.
 - Second view: the same graph with a spec that hides the representation and draws the edges.
+  A vertex draws as `mk` with `val: 3` under it: the walker labels a constructor application
+  by its constructor (`SpytialLean/Relationalizer.lean:1743-1747`), and no op relabels an
+  atom. `atomStyle Fin (textStyle "transparent")` blanks `mk` in a box still sized for it.
+  Edges are directed; the spec gives each edge both ways, drawn as one two-headed arrow.
 - Third view: a connected-components certificate, one box per component, `next` toward the root.
 - Fourth view: an odd closed walk, with no spec.
-- Fifth view: the walk and the Petersen graph as fields of one value.
+- Fifth view: the walk and the Petersen graph as fields of one value. This draws two pictures:
+  the value has 15 `Fin` atoms, not 10, so the walk's hops never land on the graph's edges.
+  The walker keys an atom by its type after `Meta.whnf` (`Relationalizer.lean:1831`), which
+  leaves the walk's vertices at `Fin petersen.vertexSize` and the edges' at `Fin 10`. The type
+  is part of the key (`:643`, `:656`), so no `SpytialIdentity` instance can merge them.
 - Sixth view: the Petersen graph, with the walk brought in through a Lean predicate.
+
+The two identity declarations after `Graph` remove the warnings for `Graph`, `Edge 10` and
+`RBNode (Edge 10)`, and the edge set's 16 `RBNode.nil` draw as one atom. `Edge m` derives
+only if `Fin m` already has an instance; upstream declares none, and the walker reaches the
+edges before it derives one. `Graph` cannot derive, because `edgeSet`'s type mentions
+`vertexSize` (`Identity.lean:524-528`). The identity warnings left are for types whose values
+occur once per view.
+
+spytial-core draws every inferred edge's name as its label, and `edgeStyle … noLabels` does not
+apply to inferred edges. That is by design, from Sid's core PR #298
+(`src/translators/webcola/webcola-cnd-graph.ts:3712-3720` and
+`src/layout/layoutinstance.ts:3253-3256` at 6.8.4). So the graph's edges are named `" "`. A spec
+holds at most one blank name: core picks an inferred edge's style by substring match on its
+name (`layoutinstance.ts:3268`), so a second blank name such as `"  "` takes the first one's
+style, and `""` would restyle `hop` where the attached spec is spliced in with `..`.
+
+The build warns that `fst`, `snd`, `s` and `t` are unknown names. They are spelled right and
+select. The selector scope follows only each field type's head constant
+(`SelectorElab.lean:115`), so it stops at the `Subtype` inside `RBSet` and at `Witnessed`'s
+parameter `C`.
 -/
 
 namespace LeanHoGCase
@@ -35,6 +63,9 @@ structure Graph where
   edgeSet : EdgeSet vertexSize
 
 abbrev Graph.vertex (G : Graph) := Fin G.vertexSize
+
+deriving instance SpytialLean.SpytialIdentity for Fin
+instance : SpytialLean.SpytialIdentity Graph := .asWritten
 
 /-- Lean-HoG's `Graph.badjacent`. -/
 def Graph.adjacent (G : Graph) (u v : G.vertex) : Bool :=
@@ -62,7 +93,7 @@ abbrev twoBlobs : Graph := ⟨8, edgesOf 8 [
 spytial_spec Graph [
   hideAtom univ - Fin,
   attribute val,
-  inferredEdge edge ~fst.snd + ~snd.fst (lineStyle "#64748b" solid)
+  inferredEdge " " ~fst.snd + ~snd.fst (lineStyle "#64748b" solid)
 ]
 
 #spytial petersen
@@ -101,11 +132,10 @@ example : twoBlobsComponents.check = true := by decide
 #spytial twoBlobsComponents with [
   hideAtom univ - inspectedRoot.next.univ,
   attribute val,
-  group ~(inspectedRoot.component) comp,
+  group ~(inspectedRoot.component.val) comp,
   orientation inspectedRoot.next - iden above,
   inferredEdge toRoot inspectedRoot.next - iden (lineStyle "#2563eb" solid 2),
-  inferredEdge edge lean (fun u v : Fin 8 => twoBlobs.adjacent u v) (lineStyle "#cbd5e1" solid),
-  hideField component, hideField root, hideField next, hideField distToRoot
+  inferredEdge " " lean (fun u v : Fin 8 => twoBlobs.adjacent u v) (lineStyle "#cbd5e1" solid)
 ]
 
 /-! ## Not bipartite: an odd closed walk -/
@@ -147,7 +177,7 @@ def petersenNotBipartite : Witnessed OddClosedWalk := ⟨petersen, petersenOdd�
 #spytial petersenNotBipartite with [
   hideAtom univ - Fin,
   attribute val,
-  inferredEdge edge ~fst.snd + ~snd.fst (lineStyle "#cbd5e1" solid),
+  inferredEdge " " ~fst.snd + ~snd.fst (lineStyle "#cbd5e1" solid),
   inferredEdge hop ~s.t (lineStyle "#dc2626" solid 2),
   cyclic ~s.t
 ]
