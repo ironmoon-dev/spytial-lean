@@ -418,6 +418,169 @@ structure KB where
   let di ← relationalize (← mkAppM ``Prod.mk #[ka, kb])
   assertEq "typekey.types" (di.atoms.map (·.type)) #["Prod", "KA", "Nat", "KB"]
 
+/-! The type half of the key is the first type of the walk with the same head that the type is
+definitionally equal to: `Fin vertexCount` and `Fin 3` are one type, so their equal values are one
+atom. -/
+
+def vertexCount : Nat := 3
+
+structure Edge where
+  source : Fin vertexCount
+  target : Fin 3
+
+def loopEdge : Edge := ⟨⟨1, by decide⟩, ⟨1, by decide⟩⟩
+
+#eval show MetaM Unit from do
+  assertCanon "typekey.reduced" (← relationalize (mkConst ``loopEdge))
+    "Edge|mk\nFin|mk\nNat|1\nsource[Edge,Fin]:0,1\ntarget[Edge,Fin]:0,1\nval[Fin,Nat]:1,2"
+  assertMatchesReference "diff.typekey.reduced" (mkConst ``loopEdge)
+
+/-! Subtypes equal up to their carrier, the index a predicate mentions, a long list a predicate
+mentions, and a Π carrier. Every value of a subtype type is one atom here, so the atoms count
+types. -/
+
+section
+
+local instance {α : Type} {p : α → Prop} : SpytialIdentity (Subtype p) :=
+  ⟨.identity fun _ => .ofString "", none⟩
+
+def boundedPair : { x : Fin vertexCount // x.val < 2 } × { x : Fin 3 // x.val < 2 } :=
+  (⟨⟨1, by decide⟩, by decide⟩, ⟨⟨1, by decide⟩, by decide⟩)
+
+def indexPair : { x : Fin vertexCount // x.val < vertexCount } × { x : Fin 3 // x.val < 3 } :=
+  (⟨⟨1, by decide⟩, by decide⟩, ⟨⟨1, by decide⟩, by decide⟩)
+
+def rangePair :
+    { x : Fin vertexCount // x.val ∈ List.range 1000 } × { x : Fin 3 // x.val ∈ List.range 1000 } :=
+  (⟨⟨1, by decide⟩, List.mem_range.2 (by decide)⟩, ⟨⟨1, by decide⟩, List.mem_range.2 (by decide)⟩)
+
+def piPair : { f : Fin vertexCount → Bool // f = f } × { f : Fin 3 → Bool // f = f } :=
+  (⟨fun _ => true, rfl⟩, ⟨fun _ => true, rfl⟩)
+
+private def oneSubtype := "Prod|mk\nSubtype|mk\nFin|mk\nNat|1\nfst[Prod,Subtype]:0,1\n\
+  snd[Prod,Subtype]:0,1\nval[Fin,Nat]:2,3\nval[Subtype,Fin]:1,2"
+
+#eval show MetaM Unit from do
+  assertCanon "typekey.binder" (← relationalize (mkConst ``boundedPair)) oneSubtype
+  assertMatchesReference "diff.typekey.binder" (mkConst ``boundedPair)
+
+#eval show MetaM Unit from do
+  assertCanon "typekey.index" (← relationalize (mkConst ``indexPair)) oneSubtype
+
+#eval show MetaM Unit from do
+  assertCanon "typekey.range" (← relationalize (mkConst ``rangePair)) oneSubtype
+
+#eval show MetaM Unit from do
+  assertCanon "typekey.pi" (← relationalize (mkConst ``piPair))
+    "Prod|mk\nSubtype|mk\nFin|mk\nNat|0\nFin|mk\nNat|1\nFin|mk\nNat|2\nBool|true\n\
+     fst[Prod,Subtype]:0,1\nsnd[Prod,Subtype]:0,1\nval[Fin,Nat]:2,3;4,5;6,7\n\
+     val[Subtype,Fin,Bool]:1,2,8;1,4,8;1,6,8"
+
+end
+
+/-! A comparison past the recursion limit keeps the types apart, with a warning, and does not stop
+later types from sharing a key, whichever comes first. Built directly: elaborating
+`⟨0, _⟩ : Fin (deepSum + 1)` already exceeds the limit. -/
+
+def deepSum : Nat := (List.range 1000).foldr (· + ·) 0
+
+def zeroThree : Fin 3 := ⟨0, by decide⟩
+def zeroVertex : Fin vertexCount := ⟨0, by decide⟩
+
+/-- The walk of `e` and the warnings it logs, kept out of the build output, with whitespace
+    collapsed. -/
+private meta def relationalizeWarnings (e : Expr) : MetaM (JsonDataInstance × Array String) := do
+  let before ← Core.getMessageLog
+  let di ← relationalize e
+  let logged := (← Core.getMessageLog).toArray.extract before.toArray.size
+  Core.setMessageLog before
+  return (di, ← logged.mapM fun m => do
+    return " ".intercalate (((← m.data.toString).replace "\n" " " |>.splitOn " ").filter (· ≠ "")))
+
+/-- The warning for a comparison of `a` and `b` past the recursion limit. -/
+def limitWarning (a b : String) : String :=
+  s!"Lean could not decide within the recursion limit whether '{a}' and '{b}' are the same \
+    type; if they are, their equal values draw as separate atoms."
+
+def belowDeep : Expr := mkApp3 (mkConst ``Fin.mk) (mkNatAdd (mkConst ``deepSum) (mkNatLit 1))
+  (mkNatLit 0) (mkApp (mkConst ``Nat.succ_pos) (mkConst ``deepSum))
+
+#eval show MetaM Unit from do
+  let (di, warnings) ← relationalizeWarnings (← mkAppM ``Prod.mk #[mkConst ``zeroThree, belowDeep])
+  assertCanon "typekey.limit" di
+    "Prod|mk\nFin|mk\nNat|0\nFin|mk\nfst[Prod,Fin]:0,1\nsnd[Prod,Fin]:0,3\nval[Fin,Nat]:1,2;3,2"
+  assertEq "typekey.limit.warnings" warnings #[limitWarning "Fin 3" "Fin (deepSum + 1)"]
+
+#eval show MetaM Unit from do
+  let pair ← mkAppM ``Prod.mk #[mkConst ``zeroThree, mkConst ``zeroVertex]
+  let (di, warnings) ← relationalizeWarnings (← mkAppM ``Prod.mk #[belowDeep, pair])
+  assertCanon "typekey.limitFirst" di
+    "Prod|mk\nFin|mk\nNat|0\nProd|mk\nFin|mk\nfst[Prod,Fin]:0,1;3,4\nsnd[Prod,Fin]:3,4;0,3\n\
+     val[Fin,Nat]:1,2;4,2"
+  let finWarnings := #[limitWarning "Fin (deepSum + 1)" "Fin 3",
+    limitWarning "Fin (deepSum + 1)" "Fin vertexCount"]
+  assertEq "typekey.limitFirst.warnings" (finWarnings.filter warnings.contains) finWarnings
+  assertEq "typekey.limitFirst.warningCount" #[warnings.size] #[3]
+
+/-! Instance lookup keeps the type as written: an instance for `Fin vertexCount` classifies its
+values, and `Fin 3`, which has another instance, keys apart from it. -/
+
+section
+
+local instance : SpytialIdentity (Fin vertexCount) := ⟨.identity fun _ => .ofString "all", none⟩
+
+def vertexTriple : Fin 3 × Fin vertexCount × Fin vertexCount :=
+  (⟨1, by decide⟩, ⟨1, by decide⟩, ⟨2, by decide⟩)
+
+#eval show MetaM Unit from do
+  assertCanon "typekey.instance" (← relationalize (mkConst ``vertexTriple))
+    "Prod|mk\nFin|mk\nNat|1\nProd|mk\nFin|mk\nfst[Prod,Fin]:0,1;3,4\nsnd[Prod,Fin]:3,4;0,3\n\
+     val[Fin,Nat]:1,2;4,2"
+
+end
+
+/-! Two injective instances on definitionally equal types give different values equal keys, so the
+types key apart, directly and as fields of a structural type. -/
+
+section
+
+local instance : SpytialIdentity (Fin 3) := ⟨.identity fun x => .ofNat x.val, none⟩
+local instance : SpytialIdentity (Fin vertexCount) :=
+  ⟨.identity fun x => .ofNat (2 - x.val), none⟩
+
+def twoVertex : Fin vertexCount := ⟨2, by decide⟩
+
+def mirroredPair : Fin 3 × Fin vertexCount := (zeroThree, twoVertex)
+
+def mirroredFields : (Fin 3 × Nat) × (Fin vertexCount × Nat) := ((zeroThree, 7), (twoVertex, 7))
+
+private def apartFins := "Prod|mk\nFin|mk\nNat|0\nFin|mk\nNat|2\nfst[Prod,Fin]:0,1\n\
+  snd[Prod,Fin]:0,3\nval[Fin,Nat]:1,2;3,4"
+
+#eval show MetaM Unit from do
+  assertCanon "typekey.spelling" (← relationalize (mkConst ``mirroredPair)) apartFins
+
+#eval show MetaM Unit from do
+  assertCanon "typekey.fields" (← relationalize (mkConst ``mirroredFields))
+    "Prod|mk\nProd|mk\nFin|mk\nNat|0\nNat|7\nProd|mk\nFin|mk\nNat|2\nfst[Prod,Fin]:1,2;0,1;5,6\n\
+     snd[Prod,Nat]:1,4;5,4;0,5\nval[Fin,Nat]:2,3;6,7"
+
+end
+
+/-! The same with deciders: `0 : Fin 3` and `2 : Fin vertexCount` are equal by the second decider
+and not by the first, so the types group apart. -/
+
+section
+
+local instance : SpytialIdentity (Fin 3) := ⟨.eqv (fun a b => a.val == b.val), none⟩
+local instance : SpytialIdentity (Fin vertexCount) :=
+  ⟨.eqv (fun a b => a.val % 2 == b.val % 2), none⟩
+
+#eval show MetaM Unit from do
+  assertCanon "typekey.decider" (← relationalize (mkConst ``mirroredPair)) apartFins
+
+end
+
 /-! Shadowing a derived instance: the shadow wins coherently — the route is an
 ordinary classifier, and the twin is never consulted. -/
 

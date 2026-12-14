@@ -88,6 +88,10 @@ public meta structure WalkState where
       never the discarded pre-allocated one. -/
   customSeen : ExprStructMap String := {}
   routeCache : ExprStructMap IdentityRoute := {}
+  /-- The type half of the atom-table key per `whnf` type; see `identityType`. -/
+  typeKeys : ExprStructMap Expr := {}
+  /-- Types already keying atoms, with their routes, by head. -/
+  typeReps : Std.HashMap HeadIndex (Array (Expr × IdentityRoute)) := {}
   /-- `none` = no key computable (stuck non-literal, open child, or a
       dependency only evaluation could key); failures are memoized too. -/
   metaKeyCache : ExprStructMap (Option IdentityKey) := {}
@@ -576,6 +580,46 @@ private meta def hasOpaqueBarrier (e : Expr) : MetaM Bool := do
     if env.find? c matches some (.opaqueInfo _) then return true
   return false
 
+/-- Whether route `ra` of type `a` and route `rb` of type `b` key one value alike: definitionally
+    equal classifiers or deciders, or two structural routes through definitionally equal
+    instances, which the evaluated fallback runs. -/
+private meta def routesAgree (a b : Expr) (ra rb : IdentityRoute) : MetaM Bool :=
+  match ra, rb with
+  | .structural, .structural => do
+    let some ia ← synthInstance? (← mkAppM ``SpytialIdentity #[a]) | return false
+    let some ib ← synthInstance? (← mkAppM ``SpytialIdentity #[b]) | return false
+    isDefEq ia ib
+  | .classifier f, .classifier g | .eqvRel f, .eqvRel g => isDefEq f g
+  | _, _ => pure false
+
+/-- The type half of the atom-table key: the first type seen with the same head that is
+    definitionally equal to `tyKey` and whose route agrees with `route`, else `tyKey`, which then
+    keys later types. Instance lookup keeps `tyKey`, the spelling instances are declared against.
+    A comparison past the recursion limit counts as unequal and is reported. When none does, and
+    definitional equality is transitive on the types met, which types share a key does not depend
+    on the order the walk meets them. -/
+private meta def identityType (tyKey : Expr) (route : IdentityRoute) :
+    StateT WalkState MetaM Expr := do
+  if let some k := (← get).typeKeys[(⟨tyKey⟩ : ExprStructEq)]? then
+    return k
+  let reps := (← get).typeReps.getD tyKey.toHeadIndex #[]
+  let sameKey (rep : Expr) (repRoute : IdentityRoute) : MetaM Bool := withNewMCtxDepth do
+    isDefEq rep tyKey <&&> routesAgree rep tyKey repRoute route
+  let found? ← (reps.findM? fun (rep, repRoute) =>
+    tryCatchRuntimeEx (sameKey rep repRoute) fun e => do
+      unless e.isMaxRecDepth do throw e
+      logWarning m!"Lean could not decide within the recursion limit whether '{rep}' and \
+        '{tyKey}' are the same type; if they are, their equal values draw as separate atoms."
+      return false : MetaM _)
+  let k ← match found? with
+    | some (rep, _) => pure rep
+    | none => do
+      modify fun s =>
+        { s with typeReps := s.typeReps.insert tyKey.toHeadIndex (reps.push (tyKey, route)) }
+      pure tyKey
+  modify fun s => { s with typeKeys := s.typeKeys.insert ⟨tyKey⟩ k }
+  return k
+
 private meta inductive IdVerdict where
   /-- Structural, classifier, or as-written identity handled by the reusable core. -/
   | core (identity : RelationalizerCore.Identity ExprStructEq IdentityKey)
@@ -615,7 +659,8 @@ private meta def symbolicValueKey? (cfg : WalkConfig) (mode : WalkMode) (e tyKey
 Structural keys, classifier keys, and fresh occurrences become requests for the reusable core.
 Only arbitrary `.eqv` comparisons remain here because they require evaluating Lean expressions. -/
 private meta def identityVerdict (tyKey e : Expr) : StateT WalkState MetaM IdVerdict := do
-  match ← resolveRoute tyKey with
+  let route ← resolveRoute tyKey
+  match route with
   | .noInstance => return .core .asWritten
   | .structural =>
     let k? ← do
@@ -640,7 +685,7 @@ private meta def identityVerdict (tyKey e : Expr) : StateT WalkState MetaM IdVer
         else pure none
     match k? with
     | some k =>
-      return .core (.keyed ⟨tyKey⟩ k)
+      return .core (.keyed ⟨← identityType tyKey route⟩ k)
     | none => return .core .asWritten
   | .classifier f =>
     let w ← whnf e
@@ -653,7 +698,7 @@ private meta def identityVerdict (tyKey e : Expr) : StateT WalkState MetaM IdVer
         pure r
     match k? with
     | some k =>
-      return .core (.keyed ⟨tyKey⟩ k)
+      return .core (.keyed ⟨← identityType tyKey route⟩ k)
     | none => return .core .asWritten
   | .eqvRel r =>
     let w ← whnf e
@@ -673,7 +718,8 @@ private meta def identityVerdict (tyKey e : Expr) : StateT WalkState MetaM IdVer
     unless refl do return .core .asWritten
     if let some id := (← get).eqvSeen[(⟨w⟩ : ExprStructEq)]? then
       return .reuse id
-    for (rep, gid) in (← get).eqvGroups[(⟨tyKey⟩ : ExprStructEq)]?.getD #[] do
+    let group ← identityType tyKey route
+    for (rep, gid) in (← get).eqvGroups[(⟨group⟩ : ExprStructEq)]?.getD #[] do
       match ← evalBool? (mkApp2 r rep w) with
       | some true =>
         modify fun s => { s with eqvSeen := s.eqvSeen.insert ⟨w⟩ gid }
@@ -682,7 +728,7 @@ private meta def identityVerdict (tyKey e : Expr) : StateT WalkState MetaM IdVer
       | none =>
         -- eval failure ⇒ fresh atom, representative pool untouched
         return .core .asWritten
-    return .grouped tyKey
+    return .grouped group
 
 /-- Register a pre-allocated atom while running the two-pass reference implementation.
 
