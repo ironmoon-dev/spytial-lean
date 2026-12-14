@@ -7,12 +7,38 @@ Source: #Equational, "proving a hasse diagrams to be complete" (Carneiro and Bre
 2024-10-19), https://leanprover-community.github.io/archive/stream/458659-Equational/topic/proving.20a.20hasse.20diagrams.20to.20be.20complete.html.
 The thread has no Lean. This file encodes Mario's 00:22 message.
 
+Line numbers are `SpytialLean/` at upstream `1eaeb14`.
+
 - `#spytial marioRow8`: row 8 of Mario's trace, where `1 !> 6` is asserted.
-- `#spytial invalidRow7`: the state Mario calls invalid, where `1 !> 6` is never asserted.
+- `#spytial invalidRow7`: the state Mario calls invalid, where `1 !> 6` is never asserted, so
+  there is no red edge. Its "2 spec warnings" are `src` and `dst` resolving to nothing: with
+  no `Fact.nonImp` in the value, the data has no `src` or `dst` relation, not even an empty one.
 - `#spytial marioDone`: the end of the sweep, with every asserted fact.
-- `nonImp_propagates`, first view: the hypotheses of the propagation rule.
-- Second view: the same, with `trans` as a forward rule.
-- Third view: the negated hypothesis `hxy`, through a Lean predicate.
+- `nonImp_propagates`, first view: the hypotheses of the propagation rule. `hxy : ¬ imp x y`
+  is listed under Local context but draws no edge, since a negated proposition gives no tuple
+  (`InContext.lean:23-39`, `:47`; `≠` at `TypeShape.lean:93`).
+- Second view, `fyi [trans]`: Aesop derives `imp x y`, so the context is inconsistent. The
+  widget shows the conflict `trans, hxa, hby, hxy, hab` and five counterfactual previews, one
+  per omitted hypothesis, not a diagram of this context (`Command.lean:504-506`). It opens on
+  `nvm [trans]`, the first view's drawing; `nvm [hxy]` adds `x ⇒ b`, `a ⇒ y`, `x ⇒ y`.
+- Third view: `hxy` drawn by a Lean predicate over the negation. `observing [NotImp imp]`,
+  with `def NotImp imp p q := ¬ imp p q`, puts the same tuple in the data as a relation.
+
+What doesn't work:
+- The theorem's context is contradictory (`trans hxa (trans hab hby)` refutes `hxy`), and the
+  first and third views draw it with no warning: without `fyi`, local `∀` hypotheses are
+  never applied (`Context.lean:130-140`). What to show here is Sid's open
+  sidprasad/spytial-lean#124.
+- Theorem mode adds nothing for the cube itself: the data are closed and finite, so command
+  mode draws them. It would matter for a proof of the sweep over arbitrary diagrams, where
+  most facts are non-implications (37 of the cube's 64 ordered pairs).
+- The spec checker warns on names that resolve at render:
+  - `lo`, `hi`, `src`, `dst` at the `inferredEdge` lines. The scope walk queues a field
+    type's head constant only (`SelectorElab.lean:116`, `TypeShape.lean:217-219`), so
+    `List Fact` reaches `List` and never `Fact`.
+  - `imp` at `spytial_spec L`. The tactic checks against the scope of `L` alone
+    (`Command.lean:133`), which is empty for a type variable (`Command.lean:33`). A view's
+    `with` is checked against the context (`Command.lean:412`) and does not warn.
 -/
 
 namespace HasseSweepCase
