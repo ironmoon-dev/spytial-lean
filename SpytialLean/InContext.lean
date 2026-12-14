@@ -189,35 +189,41 @@ private meta def witnessBinderName? (term : Expr) : MetaM (Option String) := do
 
 /-- Allocate the shared unknowns before anything else walks. Registering each
     choice term in `applicationAtoms` makes all of its occurrences reuse the
-    same atom rather than displaying `Classical.choose`. Prefer the source
-    existential's binder; genuinely anonymous witnesses use a neutral name. -/
+    same atom rather than displaying `Classical.choose`. Witnesses choosing
+    from proofs of one existential share it. Prefer the source existential's
+    binder; genuinely anonymous witnesses use a neutral name. -/
 private meta def addWitnesses (context : InspectionContext) (recordObservationTerms : Bool) :
     StateT WalkState MetaM (Array (Expr × String)) := do
   let mut anchors := #[]
   for witness in context.witnesses do
-    -- The walk reduces before its `applicationAtoms` lookup, so an occurrence
-    -- inside the root is found under the reduced spelling.
-    let reduced ← whnf witness
+    let atomId ← match ← applicationAtom? witness with
+      | some atomId => pure atomId
+      | none => addWitness witness
+    modify (·.rememberSelectorTerm witness atomId)
+    anchors := anchors.push (witness, atomId)
+  return anchors
+where
+  addWitness (witness : Expr) : StateT WalkState MetaM String := do
     let state ← get
-    let binderName? ← witnessBinderName? witness
-    let (label, state) ← match binderName? with
-      | some binderName => pure (state.freshGeneratedLabel binderName)
-      | none => pure state.freshAnonymousLabel
+    let (label, state) := match ← witnessBinderName? witness with
+      | some binderName => state.freshGeneratedLabel binderName
+      | none => state.freshAnonymousLabel
     let (atomId, state) := state.freshId
     let atom : JsonAtom := {
       id := atomId
       type := ← sigOfType (← inferType witness)
       label
     }
-    set <| ({ state.addAtom atom with
-      applicationAtoms :=
-        (state.applicationAtoms.insert ⟨witness⟩ atomId).insert ⟨reduced⟩ atomId
+    set { state.addAtom atom with
       generatedAtoms := state.generatedAtoms.insert atomId
       observationTerms := if recordObservationTerms then
         state.observationTerms.push (witness, atomId)
-      else state.observationTerms }).rememberSelectorTerm witness atomId
-    anchors := anchors.push (witness, atomId)
-  return anchors
+      else state.observationTerms }
+    -- The walk reduces before its `applicationAtoms` lookup, so an occurrence
+    -- inside the root is found under the reduced spelling.
+    for term in [witness, ← whnf witness] do
+      rememberApplicationAtom term atomId
+    return atomId
 
 /-- Emit one known proposition while reusing atoms already allocated for the
     root, shared witnesses, and repeated relation endpoints. -/
@@ -242,7 +248,7 @@ private meta def walkFact (cfg : WalkConfig)
       let some (_, lhs, rhs) := proposition.eq? | pure none
       let source := if lhs.getAppFn.equal shape.head then lhs else rhs
       let source ← contextArgument cfg source
-      pure (← get).applicationAtoms[(⟨source⟩ : ExprStructEq)]?
+      applicationAtom? source
   let mut anchors := initialAnchors
   let mut atomIds := #[]
   let mut types := #[]

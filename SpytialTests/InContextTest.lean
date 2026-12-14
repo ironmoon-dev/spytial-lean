@@ -224,6 +224,53 @@ private meta def node (left right : Expr) : Expr :=
       unless view.data.atoms.any (·.label == "¿x?") do
         throwError "anonymous witness did not use a neutral name\n{canonInstance view.data}"
 
+/- A fact can reach a shared witness through another proof of its existential, as when a
+   forward rule consumes the unsimplified proof. By proof irrelevance it is the same value,
+   whether or not that spelling is registered as a witness too. -/
+#eval show Lean.Elab.TermElabM Unit from do
+  withLocalDeclD `α (mkSort Level.one) fun α => do
+  withLocalDeclD `R (← mkArrow α (← mkArrow α (mkSort Level.zero))) fun R => do
+  withLocalDeclD `S (← mkArrow α (← mkArrow α (mkSort Level.zero))) fun S => do
+  withLocalDeclD `x α fun x => do
+    let existence ← withLocalDeclD `y α fun y => do
+      mkAppM ``Exists #[← mkLambdaFVars #[y] (mkApp2 R x y)]
+    let ruleType ← withLocalDeclD `y α fun y => do
+      mkForallFVars #[y] (← mkArrow (mkApp2 R x y) (mkApp2 S y x))
+    withLocalDeclD `simplified existence fun simplified => do
+    withLocalDeclD `original existence fun original => do
+    withLocalDeclD `rule ruleType fun rule => do
+      let simplifiedWitness ← mkAppM ``Classical.choose #[simplified]
+      let originalWitness ← mkAppM ``Classical.choose #[original]
+      let proofs := #[← mkAppM ``Classical.choose_spec #[simplified],
+        mkApp2 rule originalWitness (← mkAppM ``Classical.choose_spec #[original])]
+      for (label, witnesses) in [("fact", #[simplifiedWitness]),
+          ("witness", #[simplifiedWitness, originalWitness])] do
+        let context : InspectionContext := {
+          root := x, scope := ← getLCtx, localInstances := ← getLocalInstances
+          witnesses, proofs }
+        assertCanon s!"consumer.proofIrrelevantWitness.{label}" (← relationalizeContext context)
+          "α|¿y?\nα|x\nR[α,α]:1,0\nS[α,α]:0,1"
+
+structure Bounded where
+  n : Nat
+  bound : n < 5
+
+/- An open structure value spelt with two proofs of its field's bound is one value. -/
+#eval show Lean.Elab.TermElabM Unit from do
+  withLocalDeclD `n (mkConst ``Nat) fun n => do
+  let bound ← mkAppM ``LT.lt #[n, mkNatLit 5]
+  withLocalDeclD `h₁ bound fun h₁ => do
+  withLocalDeclD `h₂ bound fun h₂ => do
+  withLocalDeclD `R (← mkArrow (mkConst ``Bounded) (← mkArrow (mkConst ``Bounded) (mkSort 0)))
+    fun R => do
+    let bounded := mkApp2 (mkConst ``Bounded.mk) n
+    withLocalDeclD `related (mkApp2 R (bounded h₁) (bounded h₂)) fun related => do
+      let context : InspectionContext := {
+        root := bounded h₁, scope := ← getLCtx, localInstances := ← getLocalInstances
+        proofs := #[related] }
+      assertCanon "consumer.proofIrrelevantSymbolic" (← relationalizeContext context)
+        "Bounded|mk\nNat|n\nR[Bounded,Bounded]:0,0\nn[Bounded,Nat]:0,1"
+
 /-! ## Explicit forward rules add derived relations -/
 
 #eval show Lean.Elab.TermElabM Unit from do

@@ -349,6 +349,26 @@ spytial_relationalizer Boxy boxyRel
   -- repeated occurrence reconciles to the id it actually returned
   assertEq "custom.labels" (di.atoms.map (·.label)) #["mk", "boxy!"]
 
+public structure Capped where
+  n : Nat
+  cap : n < 5
+
+public meta def cappedRel : CustomRelationalizer := fun _ _ => do
+  let (id, s) := (← get).freshId
+  set (s.addAtom { id, type := "Capped", label := "capped" })
+  return id
+
+spytial_relationalizer Capped cappedRel
+
+/- One value spelt with two proofs reaches its relationalizer once. -/
+#eval show MetaM Unit from do
+  let cap ← mkAppM ``LT.lt #[mkNatLit 1, mkNatLit 5]
+  withLocalDeclD `h₁ cap fun h₁ => do
+  withLocalDeclD `h₂ cap fun h₂ => do
+    let capped := mkApp2 (mkConst ``Capped.mk) (mkNatLit 1)
+    let di ← relationalize (← mkAppM ``Prod.mk #[capped h₁, capped h₂])
+    assertEq "custom.proofIrrelevant" (di.atoms.map (·.label)) #["mk", "capped"]
+
 /-! ## Differential oracle: the fused walker equals the two-pass reference -/
 
 #eval show MetaM Unit from do

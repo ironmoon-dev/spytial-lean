@@ -38,6 +38,15 @@ public meta inductive IdentityRoute where
     Symbolic variables and custom roots are tracked separately in selector terms. -/
 public meta abbrev Provenance := Std.HashMap String Expr
 
+/-- A term with every proof argument replaced by one placeholder, so terms that proof
+    irrelevance makes equal share it. -/
+public meta structure ProofBlindKey where
+  private mk ::
+  term : ExprStructEq
+
+public meta instance : BEq ProofBlindKey := ⟨(·.term == ·.term)⟩
+public meta instance : Hashable ProofBlindKey := ⟨(hash ·.term)⟩
+
 /-- Lean interpretation of the represented atoms. Proofs include retained
     context facts and checked observation equations, never facts reconstructed
     from display labels. Entries without a corresponding atom are ignored. -/
@@ -60,14 +69,17 @@ public meta structure WalkState where
       substitution structure, not identity policy. -/
   mvarAtoms : Std.HashMap MVarId String := {}
   fvarAtoms : Std.HashMap FVarId String := {}
-  /-- Exact named applications already emitted as function-graph points. This
-      makes the result of `f x` in one graph tuple the same atom as the input
-      `f x` in a later tuple. It is semantic sharing of one written term, not
-      value identity. -/
-  applicationAtoms : ExprStructMap String := {}
+  /-- Named applications already emitted as function-graph points, with the
+      term each was recorded under. This makes the result of `f x` in one graph
+      tuple the same atom as the input `f x` in a later tuple, even when the two
+      spell a proof inside differently. It is sharing of one term up to proof
+      irrelevance, not value identity. -/
+  applicationAtoms : Std.HashMap ProofBlindKey (Expr × String) := {}
   /-- Context-only references to open constructor terms. This is separate
-      from closed-value identity and never merges different symbolic terms. -/
-  symbolicAtoms : ExprStructMap String := {}
+      from closed-value identity and merges symbolic terms only up to proofs. -/
+  symbolicAtoms : Std.HashMap ProofBlindKey String := {}
+  /-- Each term already keyed, so keying every subterm of a term costs its size once. -/
+  proofBlindKeys : ExprStructMap Expr := {}
   /-- Position in the readable name sequence for anonymous generated atoms. -/
   nextAnonymousLabel : Nat := 0
   /-- Number of generated labels already allocated for each requested stem.
@@ -86,7 +98,7 @@ public meta structure WalkState where
   refining : Std.HashSet FVarId := {}
   /-- A repeated occurrence resolves to the id the relationalizer returned,
       never the discarded pre-allocated one. -/
-  customSeen : ExprStructMap String := {}
+  customSeen : Std.HashMap ProofBlindKey String := {}
   routeCache : ExprStructMap IdentityRoute := {}
   /-- `none` = no key computable (stuck non-literal, open child, or a
       dependency only evaluation could key); failures are memoized too. -/
@@ -215,6 +227,38 @@ public meta def WalkState.rememberTuple (state : WalkState) (term : Expr)
   let tuple := { relation, atoms : InspectionTuple }
   if tuples.contains tuple then return state
   return { state with termTuples := state.termTuples.insert ⟨term⟩ (tuples.push tuple) }
+
+private meta def erasedProof : Expr := mkConst `spytial.erasedProof
+
+private meta partial def eraseProofs (term : Expr) : StateT WalkState MetaM Expr := do
+  if let some erased := (← get).proofBlindKeys[(⟨term⟩ : ExprStructEq)]? then return erased
+  let erased ← match term with
+    | .app .. => term.withApp fun head args => do
+      let params ← try pure (← getFunInfoNArgs head args.size).paramInfo catch _ => pure #[]
+      return mkAppN (← eraseProofs head) (← args.mapIdxM fun i arg =>
+        if params[i]?.any (·.isProp) then pure erasedProof else eraseProofs arg)
+    | .proj _ _ struct => return term.updateProj! (← eraseProofs struct)
+    | .mdata _ body => return term.updateMData! (← eraseProofs body)
+    | .lam _ type body _ => return term.updateLambdaE! (← eraseProofs type) (← eraseProofs body)
+    | .forallE _ type body _ =>
+      return term.updateForallE! (← eraseProofs type) (← eraseProofs body)
+    | .letE _ type value body _ =>
+      return term.updateLetE! (← eraseProofs type) (← eraseProofs value) (← eraseProofs body)
+    | _ => pure term
+  modify fun s => { s with proofBlindKeys := s.proofBlindKeys.insert ⟨term⟩ erased }
+  return erased
+
+private meta def proofBlindKey (term : Expr) : StateT WalkState MetaM ProofBlindKey :=
+  return ⟨⟨← eraseProofs term⟩⟩
+
+public meta def applicationAtom? (term : Expr) : StateT WalkState MetaM (Option String) := do
+  let key ← proofBlindKey term
+  return (← get).applicationAtoms[key]?.map (·.2)
+
+public meta def rememberApplicationAtom (term : Expr) (atomId : String) :
+    StateT WalkState MetaM Unit := do
+  let key ← proofBlindKey term
+  modify fun s => { s with applicationAtoms := s.applicationAtoms.insert key (term, atomId) }
 
 /-- Remember a term that an active-domain observation can apply to. Identity
     merging can send several terms to one atom; its first representative is
@@ -600,14 +644,14 @@ public meta def normalizeReferenceTerm (e : Expr) : MetaM Expr := do
     identities may be non-reflexive (for example, over an `asWritten` field),
     so they cannot use this shortcut without evaluating the open term. -/
 private meta def symbolicValueKey? (cfg : WalkConfig) (mode : WalkMode) (e tyKey : Expr) :
-    StateT WalkState MetaM (Option Expr) := do
+    StateT WalkState MetaM (Option ProofBlindKey) := do
   unless cfg.shareSymbolicValues && mode == .declared && (e.hasFVar || e.hasMVar) do return none
   -- Do not synthesize identities by solving unknown type parameters.
   if tyKey.hasFVar || tyKey.hasMVar then return none
   let .const name _ := e.getAppFn | return none
   let some (.ctorInfo _) := (← getEnv).find? name | return none
   match ← resolveRoute tyKey with
-  | .structural | .classifier _ => return some (← normalizeReferenceTerm e)
+  | .structural | .classifier _ => return some (← proofBlindKey (← normalizeReferenceTerm e))
   | .noInstance | .eqvRel _ => return none
 
 /-- Resolve the frontend-specific part of identity for a closed, declared-mode subterm.
@@ -775,13 +819,14 @@ private meta def customDispatch? (eOrig e tyKey : Expr)
     StateT WalkState MetaM (Option String) := do
   let .const typeConstName _ := tyKey.getAppFn | return none
   let some relFn ← getSpytialRelationalizer? typeConstName | return none
-  if let some id := (← get).customSeen[(⟨e⟩ : ExprStructEq)]? then
+  let key ← proofBlindKey e
+  if let some id := (← get).customSeen[key]? then
     return some id
   let s ← get
   let (guardId, s) := s.freshId
   set s
   let id ← relFn eOrig (mkRecurse guardId)
-  modify fun s => { s with customSeen := s.customSeen.insert ⟨e⟩ id }
+  modify fun s => { s with customSeen := s.customSeen.insert key id }
   return some id
 
 /-- The target column's type sig: the child's own; the owner's on meta failure,
@@ -1321,14 +1366,14 @@ public meta def observationQuestions (cfg : WalkConfig) : MetaM (Array Observati
 
 private meta def addSymbolicObservationAtom (cfg : WalkConfig) (e : Expr) (label : String) :
     StateT WalkState MetaM String := do
-  if let some id := (← get).applicationAtoms[(⟨e⟩ : ExprStructEq)]? then return id
+  if let some id ← applicationAtom? e then return id
   let type ← sigOfType (← inferType e)
   let state ← get
   let (id, state) := state.freshId
   let state := { (state.addAtom { id, type, label }) with
-    applicationAtoms := state.applicationAtoms.insert ⟨e⟩ id
     generatedAtoms := state.generatedAtoms.insert id }
   set <| if cfg.recordSelectorTerms then state.rememberSelectorTerm e id else state
+  rememberApplicationAtom e id
   return id
 
 private meta def symbolicAtomLabel (id : String) : StateT WalkState MetaM String := do
@@ -1410,7 +1455,7 @@ mutual
       Residual computations are labelled by expressions over those shared names. -/
   private meta partial def symbolicObservationResult (cfg : WalkConfig) (e : Expr) :
       StateT WalkState MetaM String := do
-    if let some id := (← get).applicationAtoms[(⟨e⟩ : ExprStructEq)]? then return id
+    if let some id ← applicationAtom? e then return id
     -- A checked residual can be known arithmetic over local variables (e.g. `h + 2`),
     -- even when simplification has eliminated every observed function application.
     if !(← isUnknownObservation cfg e) &&
@@ -1443,7 +1488,7 @@ private meta def isNumber (e : Expr) : MetaM Bool := do
     simplified spelling, which writes numerals as raw literals, not `OfNat.ofNat`. -/
 private meta def drawnNumber? (e : Expr) : StateT WalkState MetaM (Option String) := do
   for key in [e, ← normalizeReferenceTerm e] do
-    if let some id := (← get).applicationAtoms[(⟨key⟩ : ExprStructEq)]? then return some id
+    if let some id ← applicationAtom? key then return some id
   return none
 
 /-- An atom already drawn for a different spelling of the same number. With
@@ -1453,10 +1498,10 @@ private meta def equalNumber? (cfg : WalkConfig) (e : Expr) :
   let value := e.replace fun subterm =>
     cfg.observationResults[(⟨subterm⟩ : ExprStructEq)]?.map (·.expr)
   let type ← inferType e
-  for (key, id) in (← get).applicationAtoms.toArray do
-    unless isArithmeticApplication key.val do continue
-    unless ← isDefEq (← inferType key.val) type do continue
-    if ← withNewMCtxDepth <| isDefEq key.val value then return some id
+  for (term, id) in (← get).applicationAtoms.values do
+    unless isArithmeticApplication term do continue
+    unless ← isDefEq (← inferType term) type do continue
+    if ← withNewMCtxDepth <| isDefEq term value then return some id
   return none
 
 /-- Label open arithmetic by its operands: drawn atoms by their labels, literals
@@ -1502,9 +1547,7 @@ private meta def walkSymbolicArithmetic? (cfg : WalkConfig) (e : Expr) (observed
       | some id => pure id
       | none => do
         let id ← addSymbolicObservationAtom cfg e (← renderArithmetic e recurse).text
-        let normalized ← normalizeReferenceTerm e
-        modify fun state => { state with
-          applicationAtoms := state.applicationAtoms.insert ⟨normalized⟩ id }
+        rememberApplicationAtom (← normalizeReferenceTerm e) id
         pure id
   -- The value is represented, so observers whose domain is a number see it too.
   -- Record the spelling the walker used before: the source form when observed,
@@ -1535,9 +1578,8 @@ private meta def emitFunctionGraph? (cfg : WalkConfig)
   let label ← freshUnknownLabel
   modify fun state =>
     let state := state.addAtom { id := atomId, type := typeName, label }
-    { state with
-      applicationAtoms := state.applicationAtoms.insert ⟨e⟩ atomId
-      generatedAtoms := state.generatedAtoms.insert atomId }
+    { state with generatedAtoms := state.generatedAtoms.insert atomId }
+  rememberApplicationAtom e atomId
   let mut ids : Array String := #[]
   let mut types : Array String := #[]
   for arg in args do
@@ -1567,7 +1609,7 @@ private meta def walkComputed? (cfg : WalkConfig) (e : Expr)
     StateT WalkState MetaM (Option String) := do
   let some result := cfg.observationResults[(⟨e⟩ : ExprStructEq)]? | return none
   if result.expr.equal e then return none
-  if let some id := (← get).applicationAtoms[(⟨e⟩ : ExprStructEq)]? then return some id
+  if let some id ← applicationAtom? e then return some id
   let some (relation, arguments) ← graphSide? e | return none
   -- Resolve the result before minting an atom for the application. Removing
   -- this entry also guards self-referential residual rewrites.
@@ -1576,8 +1618,7 @@ private meta def walkComputed? (cfg : WalkConfig) (e : Expr)
   -- not as `hAdd`-style tuples with an atom for each literal.
   if isArithmeticApplication e && (← isNumber e) then
     let resultId ← recurse nested result.expr
-    modify fun state =>
-      { state with applicationAtoms := state.applicationAtoms.insert ⟨e⟩ resultId }
+    rememberApplicationAtom e resultId
     return some resultId
   let mut ids := #[]
   let mut types := #[]
@@ -1589,10 +1630,8 @@ private meta def walkComputed? (cfg : WalkConfig) (e : Expr)
   types := types.push (← sigOfType (← inferType e))
   let relationId ← headRelationId e.getAppFn types
   addComputedTuple relationId relation types ids
-  modify fun state =>
-    let state := if cfg.recordFactTargets then
-      state.rememberTuple e relationId ids else state
-    { state with applicationAtoms := state.applicationAtoms.insert ⟨e⟩ resultId }
+  if cfg.recordFactTargets then modify (·.rememberTuple e relationId ids)
+  rememberApplicationAtom e resultId
   return some resultId
 
 /-- A data codomain gives `(owner, d₁, …, dₖ, result)`; a `Prop` codomain has no
@@ -1841,12 +1880,12 @@ public meta partial def walkExpr (cfg : WalkConfig := {}) (eOrig : Expr)
   -- function applications, so its lookup remains broader than the identity
   -- rule for genuine graph points.
   if cfg.functionGraphs || sourceFunctionGraph then
-    if let some id := (← get).applicationAtoms[(⟨e⟩ : ExprStructEq)]? then
+    if let some id ← applicationAtom? e then
       rememberObservationTerm (cfg.recordTerms || !cfg.observations.isEmpty) e id
       return id
   let symbolicKey? ← symbolicValueKey? cfg mode e tyKey
   if let some key := symbolicKey? then
-    if let some id := (← get).symbolicAtoms[(⟨key⟩ : ExprStructEq)]? then
+    if let some id := (← get).symbolicAtoms[key]? then
       rememberObservationTerm (cfg.recordTerms || !cfg.observations.isEmpty) e id
       return id
   let verdict ←
@@ -1864,7 +1903,7 @@ public meta partial def walkExpr (cfg : WalkConfig := {}) (eOrig : Expr)
     observationTerms := if cfg.recordTerms || !cfg.observations.isEmpty then
       s.observationTerms.push (e, atomId) else s.observationTerms
     symbolicAtoms := match symbolicKey? with
-      | some key => s.symbolicAtoms.insert ⟨key⟩ atomId
+      | some key => s.symbolicAtoms.insert key atomId
       | none => s.symbolicAtoms }
   -- Register before walking children, so a re-occurrence inside the subtree
   -- (sharing, or a quotient collapsing a child into its parent) resolves to
@@ -1903,7 +1942,7 @@ public meta def addObservation (cfg : WalkConfig) (source result : Expr)
     | some normalized => pure normalized.expr
     | none => pure result
   let state ← get
-  let mut knownResult? := state.applicationAtoms[(⟨result⟩ : ExprStructEq)]?
+  let mut knownResult? ← applicationAtom? result
   if knownResult?.isNone then
     if let some stored := state.relations[relationId]? then
       if stored.types == types then
@@ -1922,12 +1961,8 @@ public meta def addObservation (cfg : WalkConfig) (source result : Expr)
         addSymbolicObservationAtom cfg reducedResult (toString value)
       else
         walkExpr cfg reducedResult
-  modify fun state =>
-    let applications := state.applicationAtoms
-      |>.insert (⟨source⟩ : ExprStructEq) resultId
-      |>.insert (⟨result⟩ : ExprStructEq) resultId
-      |>.insert (⟨reducedResult⟩ : ExprStructEq) resultId
-    { state with applicationAtoms := applications }
+  for term in [source, result, reducedResult] do
+    rememberApplicationAtom term resultId
   atomIds := atomIds.push resultId
   if cfg.recordFactTargets then
     modify (·.rememberTuple source relationId atomIds)
@@ -2045,15 +2080,15 @@ public meta partial def referenceRelationalize (e : Expr) (cfg : WalkConfig := {
             refWalk cfg c { mode, ancestors := ctx.ancestors.push (e, guardId) }) then
         return id
     if cfg.functionGraphs || sourceFunctionGraph then
-      if let some id := (← get).applicationAtoms[(⟨e⟩ : ExprStructEq)]? then
+      if let some id ← applicationAtom? e then
         return id
     let symbolicKey? ← symbolicValueKey? cfg mode e tyKey
     if let some key := symbolicKey? then
-      if let some id := (← get).symbolicAtoms[(⟨key⟩ : ExprStructEq)]? then return id
+      if let some id := (← get).symbolicAtoms[key]? then return id
     let s ← get
     let (atomId, s) := s.freshId
     set { s with symbolicAtoms := match symbolicKey? with
-      | some key => s.symbolicAtoms.insert ⟨key⟩ atomId
+      | some key => s.symbolicAtoms.insert key atomId
       | none => s.symbolicAtoms }
     records.modify (·.push { atomId, expr := e, tyKey, mode, functionGraph := isFunctionGraph })
     emitNode cfg (fun c => refWalk cfg c { mode, ancestors := ctx.ancestors.push (e, atomId) })
