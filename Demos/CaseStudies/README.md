@@ -33,18 +33,20 @@ Left to right: the domain's own picture, Spytial with no spec, Spytial with the 
 ### Spanning tree
 ![Spanning tree](img/SpanningTree-triad.png)
 
-## Patches potentially needed
+## Patches
 
-| Patch | Repo | Change | Case | Status |
-|---|---|---|---|---|
-| identity-key | spytial-lean | key an atom's type with its arguments reduced, not only its head | Lean-HoG: walk and graph share no vertices | prototype |
-| value-leaves | spytial-lean | draw a value with proof fields beside one data field as that field (`Fin` as `3`, not `mk`) | Lean-HoG, CLRS | prototype |
-| negative-facts | spytial-lean | draw a negated relational hypothesis as a tuple of the complement relation | Hasse, red-black, spanning tree | prototype |
-| predicate-decide | spytial-lean | evaluate a predicate's closed subterms in a proof context | CLRS: a predicate calling `left` selects nothing mid-proof | prototype |
-| macro-widget | spytial-lean | show the widget for an inspection a macro expands to | diamond: Sid's drawing macro shows nothing | prototype |
-| inferred-edge labels | spytial-core | apply `noLabels` to inferred edges | Lean-HoG | not written |
-| labels and attributes | spytial-core | hide an atom's label without hiding its attributes | Lean-HoG | not written |
-| proof-blind keys | spytial-lean | key atoms up to their proof arguments | diamond: one value drawn as two boxes | not written |
-| compiled evaluation | spytial-lean | evaluate closed computed fields by compilation, not `whnf` | Lean-HoG: computed edge sets hit the recursion limit at 75 edges | not written |
+Each patch is one commit on `1eaeb14`, with a test that fails before it and passes after. None is pushed yet.
 
-Prototype: written on a local branch, not pushed.
+| Patch | Change | Case |
+|---|---|---|
+| identity-key | key an atom's type with its arguments reduced, not only its head | Lean-HoG: the walk's vertices (`Fin petersen.vertexSize`) and the graph's (`Fin 10`) are separate atoms, 15 for 10 vertices |
+| proof-blind keys | key open terms with their proof arguments erased | Diamond: inspecting `diamond_confluent` with `fyi [ih, hstrip]` draws one `Classical.choose` witness as two boxes, whose terms differ only in a proof argument |
+| macro-widget | show the widget of an inspection that a macro expands to | Diamond: `Demos/Confluence.lean`'s drawing macro shows no widget |
+
+## Open question
+
+In the Lean-HoG case, Spytial draws a `Fin` vertex as `mk` with `val: 3`. Labelling it by its value would break reification, which since 294a5c6 decodes a `Fin` from an `mk` atom with a `val` field. If lean#133 lands, reification reads constructors from membership relations instead of labels. Would you take a label-only change then?
+
+## Inferred-edge labels
+
+In the Lean-HoG case, inferred edges keep their labels. The renderer draws every inferred edge's label whatever `showLabel` says (spytial-core #298). A directive named `""` draws no label, but the directive lookup matches names as substrings (`layoutinstance.ts:3268`), so `""` listed first restyles every other inferred edge too.
