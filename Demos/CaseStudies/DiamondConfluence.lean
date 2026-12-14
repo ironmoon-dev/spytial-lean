@@ -10,7 +10,13 @@ Vertices keep the post's names. Hypotheses are `h` for a `step` and `p` for a pa
 - Second and third views: steps solid and paths dashed, then steps downward and paths rightward
   through a Lean predicate.
 - Fourth and fifth views: `fyi [ih]`, before and after `ih` is applied to the path from `y` to `x0`.
+  Before, `ih` also fires on `pyz`, which adds a second anonymous witness `¿d₂?` that the proof
+  never uses.
 - Sixth view: the fork at `y0`, closed by `diamond_confluent`.
+
+The `spytial_spec` lines warn that `step` and `Steps` are unknown. These are false alarms: the
+tactic checks names against the scope of `α` alone (`SpytialLean/Command.lean:249`), which is
+empty and lenient for a type variable (:33), and the views draw both relations.
 -/
 
 
