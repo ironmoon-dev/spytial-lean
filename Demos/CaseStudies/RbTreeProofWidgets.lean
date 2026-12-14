@@ -9,8 +9,23 @@ Source: `ProofWidgets/Demos/RbTree.lean` in ProofWidgets4 v0.0.105, imported unc
 - Second view: two bad instances, a red-red violation marked by a relational selector and unequal
   black heights marked by a Lean predicate.
 - Third view: the demo's `balance_red_right` mid-proof, with the negated hypothesis `h` drawn
-  through a Lean predicate.
+  through a Lean predicate. In the red branch, `fyi` gives Aesop `h` as a rule, so the view is
+  the conflict between `h` and `ha`, with one preview, `nvm [ha]`.
 - Fourth view: a subtree known only from a hypothesis.
+
+What didn't work (line numbers are spytial-lean `1eaeb14`):
+- `h` gives no tuple. The tactic simp-normalises facts (`SpytialLean/Command.lean:372`,
+  `SpytialLean/Context.lean:97-101`), so `h` is kept as
+  `∀ a_1 a_2 x, ¬a = node red a_1 a_2 x`, and a `∀` names no relation
+  (`SpytialLean/InContext.lean:48`, `SpytialLean/TypeShape.lean:79`). Aesop's forward rules
+  are the `fyi` terms (`SpytialLean/Context.lean:130-140`); without the `fyi` it finds no
+  contradiction, and the red branch draws an ordinary red `a`.
+- The `empty` branch draws the same atoms and relations as the input view.
+  `labelRefinedLocals` labels the refined `empty` atom `a`
+  (`SpytialLean/InContext.lean:139-153`), so the spec's three `@:t = empty` tests miss it.
+  Sid's open lean#133 adds constructor relations that hold whatever the label (its
+  `SpytialTests/InContextTest.lean:133-141`, for `List_cons`) and keeps `@:` textual. After it,
+  rewriting the three tests to `RBTree_empty` should fix this view (inferred, not run).
 -/
 
 
@@ -81,7 +96,7 @@ theorem balance_red_right {α : Type} (x y z : α) (a b c d : RBTree α)
       spytial input titled "a is a black node"
       simp [balance]
     | red =>
-      spytial input titled "a is red: contradicts h"
+      spytial input fyi [fun e w f he => h ⟨e, w, f, he⟩] titled "a is red: contradicts h"
       exact False.elim <| h ⟨_, _, _, ha⟩
 
 /-! ## Mid-theorem: a subtree known only from a hypothesis -/
