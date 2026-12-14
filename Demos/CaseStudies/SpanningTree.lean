@@ -8,8 +8,9 @@ https://leanprover-community.github.io/archive/stream/252551-graph-theory/topic/
 - First view: a concrete graph with a breadth-first spanning tree drawn over it.
 - Second view: the proof's key step on an instance, an acyclic forest's components boxed and the
   graph edge that joins two of them.
-- Third view: the proof's own context at the boundary dart, then its negated hypotheses through
-  Lean predicates.
+- Third view: the proof's own context at the boundary dart, then its negated hypotheses. A
+  negation produces no tuple, by design (`SpytialLean/InContext.lean:36-38`), so the last
+  inspection observes `NotR FReach` and `NotS s`, definitions whose bodies are the negations.
 -/
 
 
@@ -88,17 +89,22 @@ structure Step where
 
 /-! ## The proof's own context, after `exists_boundary_dart` -/
 
+def NotR {V : Type} (R : V → V → Prop) (p q : V) : Prop := ¬ R p q
+
+def NotS {V : Type} (s : V → Prop) (w : V) : Prop := ¬ s w
+
 set_option linter.unusedVariables false in
 example {V : Type} (GAdj FReach : V → V → Prop) (s : V → Prop) (u v u' v' : V)
     (hr : ¬ FReach u v) (hus : s u) (hvs : ¬ s v) (huv : GAdj u' v') (hu : s u') (hv : ¬ s v') :
     True := by
   spytial (u, v, u', v') with [hideAtom univ - V]
     titled "reachable_eq_of_maximal_acyclic, at the boundary dart"
-  spytial (u, v, u', v') with [
+  spytial (u, v, u', v') observing [NotR FReach, NotS s] with [
     hideAtom univ - V,
-    atomStyle lean (fun w : V => ¬ s w) (borderStyle "#dc2626" 3),
-    inferredEdge notReach lean (fun p q : V => ¬ FReach p q) (lineStyle "#dc2626" dashed 2)
-  ] titled "The same, with the negated facts drawn by Lean predicates"
+    atomStyle «NotS s» (borderStyle "#dc2626" 3),
+    hideField «NotS s», -- core also draws each unary tuple as a self-loop
+    edgeStyle «NotR FReach» (lineStyle "#dc2626" dashed 2)
+  ] titled "The same, with the negated facts observed as relations"
   trivial
 
 end SpanningTreeCase
